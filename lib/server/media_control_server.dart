@@ -11,13 +11,33 @@ import 'web_ui.dart';
 class MediaControlServer {
   static const String homeAssistantEntityId = 'media_player.media_control_hub';
 
-  MediaControlServer({required this.api, ServerSettings? settings})
-    : _settings = settings ?? const ServerSettings();
+  MediaControlServer({
+    required this.api,
+    ServerSettings? settings,
+    this.sseTickInterval = const Duration(seconds: 1),
+    this.sseHeartbeatInterval = const Duration(seconds: 15),
+    this.sseResyncInterval = const Duration(seconds: 60),
+  }) : _settings = settings ?? const ServerSettings();
 
   final MediaControlApi api;
+
+  /// How often the server checks for playback changes for SSE
+  /// clients. Full clients are pushed every tick (historic
+  /// behaviour); lightweight clients only when something changed.
+  final Duration sseTickInterval;
+
+  /// Idle lightweight SSE clients get a comment heartbeat this often
+  /// so the connection (and any middlebox state) stays alive without
+  /// waking the client for a full snapshot.
+  final Duration sseHeartbeatInterval;
+
+  /// Lightweight SSE clients get a fresh snapshot at least this
+  /// often, bounding clock/position drift from local interpolation.
+  final Duration sseResyncInterval;
+
   HttpServer? _server;
   ServerSettings _settings;
-  final Set<HttpResponse> _sseClients = <HttpResponse>{};
+  final Set<_SseClient> _sseClients = <_SseClient>{};
   Timer? _sseTimer;
 
   bool get isRunning => _server != null;
@@ -44,10 +64,11 @@ class MediaControlServer {
       },
     );
     _server = server;
-    // Push a fresh snapshot to SSE clients once a second. Control
-    // commands also trigger an immediate push via _notifySseClients().
+    // Check for playback changes once a second for SSE clients.
+    // Control commands also trigger an immediate push via
+    // _notifySseClients(force: true).
     _sseTimer?.cancel();
-    _sseTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _sseTimer = Timer.periodic(sseTickInterval, (_) {
       _notifySseClients();
     });
     return Uri.parse('http://127.0.0.1:${server.port}');
@@ -66,7 +87,7 @@ class MediaControlServer {
     _sseTimer = null;
     for (final client in _sseClients.toList()) {
       try {
-        await client.close();
+        await client.response.close();
       } catch (_) {
         // Client already gone; nothing to clean up.
       }
@@ -79,27 +100,107 @@ class MediaControlServer {
     }
   }
 
-  /// Sends the current snapshot to every connected SSE client.
+  /// Pushes the current snapshot to connected SSE clients.
+  ///
+  /// Full clients (the Web UI, desk console) keep the historic
+  /// behaviour: a complete snapshot, artwork included, every tick.
+  /// Lightweight clients (`/api/events?artwork=0`, e.g. aiixi-clip)
+  /// get a metadata-only snapshot only when something meaningful
+  /// changed, the position jumped (seek/stall), a control command
+  /// forced a push, or the resync interval elapsed; in between they
+  /// receive only a comment heartbeat. That keeps a small display
+  /// from waking every second for a snapshot it can interpolate.
+  ///
+  /// With [only], just that client is served (its initial snapshot);
+  /// other clients are not spammed when someone new connects.
   /// Clients that already disconnected are dropped silently.
-  Future<void> _notifySseClients() async {
-    if (_sseClients.isEmpty) {
+  Future<void> _notifySseClients({
+    bool force = false,
+    _SseClient? only,
+  }) async {
+    final targets = only != null
+        ? <_SseClient>[only]
+        : _sseClients.toList();
+    if (targets.isEmpty) {
       return;
     }
+    // Fetch artwork only if someone being served actually wants it,
+    // so a lone lightweight client costs no PNG/base64 work at all.
+    final needArtwork = targets.any((_SseClient c) => c.includeArtwork);
     MediaSnapshot snapshot;
     try {
-      snapshot = await api.getSnapshot();
+      snapshot = await api.getSnapshot(includeArtwork: needArtwork);
     } catch (_) {
       return;
     }
-    final payload = 'data: ${jsonEncode(snapshot.toJson())}\n\n';
-    for (final client in _sseClients.toList()) {
+    final now = DateTime.now();
+    for (final client in targets) {
+      if (!_sseClients.contains(client)) {
+        continue;
+      }
       try {
-        client.write(payload);
-        await client.flush();
+        if (client.includeArtwork ||
+            force ||
+            client.lastPushed == null ||
+            _liteSignature(snapshot) != client.lastSignature ||
+            _positionJumped(client.lastPushed!, snapshot) ||
+            now.difference(client.lastSentAt!) >= sseResyncInterval) {
+          final payload =
+              'data: ${jsonEncode(snapshot.toJson(includeArtwork: client.includeArtwork))}\n\n';
+          client.response.write(payload);
+          await client.response.flush();
+          client.lastPushed = snapshot;
+          client.lastSignature = _liteSignature(snapshot);
+          client.lastSentAt = now;
+          client.lastHeartbeatAt = now;
+        } else if (now.difference(client.lastHeartbeatAt!) >=
+            sseHeartbeatInterval) {
+          client.response.write(': ping\n\n');
+          await client.response.flush();
+          client.lastHeartbeatAt = now;
+        }
       } catch (_) {
         _sseClients.remove(client);
       }
     }
+  }
+
+  /// Change-detection signature for lightweight clients: everything
+  /// except the snapshot timestamp and per-session positions, which
+  /// advance on their own while playing and are interpolated by the
+  /// client from the last pushed snapshot.
+  String _liteSignature(MediaSnapshot snapshot) {
+    final json = snapshot.toJson(includeArtwork: false);
+    json.remove('timestampMs');
+    for (final session in json['sessions'] as List<dynamic>) {
+      (session as Map<String, dynamic>).remove('positionMs');
+    }
+    return jsonEncode(json);
+  }
+
+  /// True when a playing session's position is far from where local
+  /// interpolation from the last pushed snapshot would put it: a
+  /// seek, a stall, or the player correcting itself. The client
+  /// needs a fresh anchor in all of those cases.
+  bool _positionJumped(MediaSnapshot previous, MediaSnapshot current) {
+    final elapsedMs = current.timestamp
+        .difference(previous.timestamp)
+        .inMilliseconds;
+    for (final session in current.sessions) {
+      if (!session.isPlaying) {
+        continue;
+      }
+      for (final old in previous.sessions) {
+        if (old.packageName != session.packageName || !old.isPlaying) {
+          continue;
+        }
+        final predicted = old.positionMs + elapsedMs;
+        if ((session.positionMs - predicted).abs() > 2000) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
@@ -154,10 +255,17 @@ class MediaControlServer {
         );
         response.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
         response.headers.set('connection', 'keep-alive');
-        _sseClients.add(response);
-        // Send the current snapshot immediately, then every second via
-        // the broadcast timer (and right after each control command).
-        await _notifySseClients();
+        // ?artwork=0 selects the lightweight stream: no base64 cover
+        // art, pushed only on change plus a comment heartbeat. The
+        // default stream is unchanged for the Web UI / desk console.
+        final sseClient = _SseClient(
+          response,
+          includeArtwork: _includeArtwork(request),
+        );
+        _sseClients.add(sseClient);
+        // Send this client the current snapshot immediately; the
+        // broadcast timer and control commands handle the rest.
+        await _notifySseClients(only: sseClient);
         // Keep the connection open until the client disconnects; the
         // response is closed by stop() or by a write failure in
         // _notifySseClients(). Do not close it here.
@@ -222,7 +330,7 @@ class MediaControlServer {
         );
 
         _writeJson(request.response, <String, dynamic>{'ok': true});
-        await _notifySseClients();
+        await _notifySseClients(force: true);
         return;
       }
 
@@ -265,7 +373,7 @@ class MediaControlServer {
         }
 
         _writeJson(request.response, <String, dynamic>{'ok': true});
-        await _notifySseClients();
+        await _notifySseClients(force: true);
         return;
       }
 
@@ -382,4 +490,22 @@ class MediaControlServer {
         throw ArgumentError('Unknown Home Assistant action: $action');
     }
   }
+}
+
+/// One connected SSE client and what it was last sent, so
+/// lightweight clients can be pushed only on change.
+class _SseClient {
+  _SseClient(this.response, {required this.includeArtwork});
+
+  final HttpResponse response;
+
+  /// False for the lightweight `?artwork=0` stream.
+  final bool includeArtwork;
+
+  /// Last snapshot pushed to this client (lightweight clients only
+  /// need it for change/position-jump detection).
+  MediaSnapshot? lastPushed;
+  String? lastSignature;
+  DateTime? lastSentAt;
+  DateTime? lastHeartbeatAt;
 }

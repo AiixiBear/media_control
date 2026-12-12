@@ -12,6 +12,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import java.io.ByteArrayOutputStream
@@ -184,7 +185,25 @@ class MainActivity : FlutterActivity() {
         val state = this.playbackState
         val actions = state?.actions ?: 0L
         val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
-        val positionMs = state?.position?.coerceAtLeast(0L) ?: 0L
+        // PlaybackState.position is the position at
+        // lastPositionUpdateTime, not now. Extrapolate while playing
+        // so consumers anchoring on the snapshot timestamp (lyrics
+        // sync, progress interpolation, SSE position-jump detection)
+        // get a position that is actually current.
+        var positionMs = state?.position?.coerceAtLeast(0L) ?: 0L
+        if (state != null &&
+            state.state == PlaybackState.STATE_PLAYING &&
+            state.playbackSpeed > 0f &&
+            state.lastPositionUpdateTime > 0L
+        ) {
+            val elapsedMs = SystemClock.elapsedRealtime() - state.lastPositionUpdateTime
+            if (elapsedMs > 0L) {
+                positionMs += (elapsedMs * state.playbackSpeed).toLong()
+            }
+        }
+        if (durationMs > 0L && positionMs > durationMs) {
+            positionMs = durationMs
+        }
 
         return mapOf(
             "packageName" to packageName,

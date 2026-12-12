@@ -14,6 +14,12 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
   /// The includeArtwork flag of the most recent snapshot request.
   bool? lastIncludeArtwork;
 
+  /// Mutable playback state, so SSE tests can simulate track
+  /// changes, pauses and seeks between ticks.
+  String title = 'Test Track';
+  int positionMs = 42000;
+  bool isPlaying = true;
+
   MediaSnapshot _snapshot() {
     return MediaSnapshot(
       listenerEnabled: true,
@@ -21,14 +27,14 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
         MediaSessionInfo(
           packageName: 'com.example.music',
           appName: 'Sample Music',
-          title: 'Test Track',
+          title: title,
           artist: 'Test Artist',
           album: 'Test Album',
           artworkDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
           durationMs: 240000,
-          positionMs: 42000,
-          playbackState: 'playing',
-          isPlaying: true,
+          positionMs: positionMs,
+          playbackState: isPlaying ? 'playing' : 'paused',
+          isPlaying: isPlaying,
           canPlay: true,
           canPause: true,
           canSkipNext: true,
@@ -36,7 +42,7 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
           canSeekTo: true,
         ),
       ],
-      timestamp: DateTime.fromMillisecondsSinceEpoch(0),
+      timestamp: DateTime.now(),
     );
   }
 
@@ -363,6 +369,68 @@ void main() {
     );
     expect(state.statusCode, HttpStatus.ok);
     await state.transform(utf8.decoder).join();
+  });
+
+  test('lightweight SSE pushes only on change, with heartbeats', () async {
+    final liteServer = MediaControlServer(
+      api: api,
+      settings: const ServerSettings(password: token),
+      sseTickInterval: const Duration(milliseconds: 50),
+      sseHeartbeatInterval: const Duration(milliseconds: 120),
+      sseResyncInterval: const Duration(seconds: 30),
+    );
+    final liteUri = await liteServer.start(port: 0);
+    final liteClient = HttpClient();
+    try {
+      final request = await liteClient.getUrl(
+        Uri.parse('http://127.0.0.1:${liteUri.port}/api/events?artwork=0'),
+      );
+      request.headers.set('Authorization', 'Bearer $token');
+      final response = await request.close();
+      expect(response.statusCode, HttpStatus.ok);
+
+      final buffer = StringBuffer();
+      final subscription = response
+          .transform(utf8.decoder)
+          .listen(buffer.write);
+      Future<void> waitFor(bool Function(String) condition) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!condition(buffer.toString())) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('timed out waiting for SSE data; got: $buffer');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+
+      int dataEvents() => 'data: '.allMatches(buffer.toString()).length;
+
+      // Initial snapshot: metadata only, and the platform side was
+      // told to skip artwork encoding.
+      await waitFor((s) => s.contains('Test Track'));
+      expect(buffer.toString(), isNot(contains('artworkDataUrl')));
+      expect(api.lastIncludeArtwork, isFalse);
+      expect(dataEvents(), 1);
+
+      // Unchanged playback: heartbeats arrive, but no new snapshot.
+      await waitFor((s) => s.contains(': ping'));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(dataEvents(), 1);
+
+      // Track change pushes a fresh snapshot.
+      api.title = 'Next Track';
+      await waitFor((s) => s.contains('Next Track'));
+      expect(dataEvents(), 2);
+
+      // A seek (position far from interpolation) also pushes.
+      api.positionMs += 60000;
+      await waitFor((s) => dataEvents() >= 3);
+
+      await subscription.cancel();
+    } finally {
+      liteClient.close(force: true);
+      await liteServer.stop();
+    }
   });
 
   test('a polling-mode server renders polling HTML', () async {

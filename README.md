@@ -100,7 +100,7 @@ The local server also exposes Home Assistant-style REST endpoints:
 - `GET /api/home-assistant/media-player` returns the current media_player state and attributes.
 - `POST /api/home-assistant/media-player/command` sends control actions.
 - `GET /api/state` returns the raw snapshot JSON. Add `?artwork=0` for the lightweight variant: same JSON without each session's base64 `artworkDataUrl` (nearly the whole response), and the phone skips encoding the cover at all — meant for small displays that only need track metadata.
-- `GET /api/events` is the SSE stream of snapshots.
+- `GET /api/events` is the SSE stream of snapshots, pushed once a second with artwork included. Add `?artwork=0` for the lightweight stream meant for small displays: metadata-only snapshots pushed only when playback state changes (track, play/pause, seek, …), a `: ping` comment heartbeat every 15 seconds while idle, and a resync snapshot at least every 60 seconds. Clients interpolate position from `positionMs` + `timestampMs` between pushes.
 - `GET /api/auth/check` returns `{authenticated, auth_required}`.
 
 Example command body (with a password set, send `Authorization: Bearer <密碼>`):
