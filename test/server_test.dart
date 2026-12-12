@@ -11,6 +11,9 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
   final List<String> calls = <String>[];
   Duration? lastSeekPosition;
 
+  /// The includeArtwork flag of the most recent snapshot request.
+  bool? lastIncludeArtwork;
+
   MediaSnapshot _snapshot() {
     return MediaSnapshot(
       listenerEnabled: true,
@@ -21,7 +24,7 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
           title: 'Test Track',
           artist: 'Test Artist',
           album: 'Test Album',
-          artworkDataUrl: null,
+          artworkDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
           durationMs: 240000,
           positionMs: 42000,
           playbackState: 'playing',
@@ -38,7 +41,10 @@ class RecordingFakeMediaControlApi implements MediaControlApi {
   }
 
   @override
-  Future<MediaSnapshot> getSnapshot() async => _snapshot();
+  Future<MediaSnapshot> getSnapshot({bool includeArtwork = true}) async {
+    lastIncludeArtwork = includeArtwork;
+    return _snapshot();
+  }
 
   @override
   Future<void> play({String? packageName}) async {
@@ -154,6 +160,42 @@ void main() {
     final body = await _readJson(response);
     expect(body['listenerEnabled'], isTrue);
     expect((body['sessions'] as List).length, 1);
+  });
+
+  test('the default state response includes artwork', () async {
+    final response = await _request(
+      client,
+      'GET',
+      url('/api/state'),
+      headers: <String, String>{'Authorization': 'Bearer $token'},
+    );
+    expect(response.statusCode, HttpStatus.ok);
+    final body = await _readJson(response);
+    final session = (body['sessions'] as List).single as Map;
+    expect(session['artworkDataUrl'], startsWith('data:image/png;base64,'));
+    expect(api.lastIncludeArtwork, isTrue);
+  });
+
+  test('artwork=0 returns the lightweight metadata-only state', () async {
+    final response = await _request(
+      client,
+      'GET',
+      url('/api/state?artwork=0'),
+      headers: <String, String>{'Authorization': 'Bearer $token'},
+    );
+    expect(response.statusCode, HttpStatus.ok);
+    final body = await _readJson(response);
+    final session = (body['sessions'] as List).single as Map;
+    expect(session.containsKey('artworkDataUrl'), isFalse);
+    // Everything a small display needs is still there.
+    expect(session['title'], 'Test Track');
+    expect(session['artist'], 'Test Artist');
+    expect(session['durationMs'], 240000);
+    expect(session['positionMs'], 42000);
+    expect(session['isPlaying'], isTrue);
+    expect(body['timestampMs'], isNotNull);
+    // The platform side was told to skip encoding the cover at all.
+    expect(api.lastIncludeArtwork, isFalse);
   });
 
   test('an X-Api-Key header grants access to the HA API', () async {

@@ -99,7 +99,7 @@ The local server also exposes Home Assistant-style REST endpoints:
 - `GET /api/home-assistant/config` returns entity metadata (includes `requires_auth` and how to present the token — never the token itself).
 - `GET /api/home-assistant/media-player` returns the current media_player state and attributes.
 - `POST /api/home-assistant/media-player/command` sends control actions.
-- `GET /api/state` returns the raw snapshot JSON.
+- `GET /api/state` returns the raw snapshot JSON. Add `?artwork=0` for the lightweight variant: same JSON without each session's base64 `artworkDataUrl` (nearly the whole response), and the phone skips encoding the cover at all — meant for small displays that only need track metadata.
 - `GET /api/events` is the SSE stream of snapshots.
 - `GET /api/auth/check` returns `{authenticated, auth_required}`.
 

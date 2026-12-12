@@ -32,7 +32,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName).setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "getMediaSnapshot" -> result.success(buildSnapshot())
+                    "getMediaSnapshot" -> result.success(
+                        buildSnapshot(call.argument<Boolean>("includeArtwork") ?: true)
+                    )
                     "play" -> {
                         sendTransportControl(call.argument<String>("packageName"), TransportAction.PLAY)
                         result.success(null)
@@ -91,14 +93,14 @@ class MainActivity : FlutterActivity() {
         result.success(granted)
     }
 
-    private fun buildSnapshot(): Map<String, Any?> {
+    private fun buildSnapshot(includeArtwork: Boolean = true): Map<String, Any?> {
         val controllers = getActiveControllers()
         val listenerEnabled = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
 
         return mapOf(
             "listenerEnabled" to listenerEnabled,
             "timestampMs" to System.currentTimeMillis(),
-            "sessions" to controllers.map { controller -> controller.toMap() },
+            "sessions" to controllers.map { controller -> controller.toMap(includeArtwork) },
         )
     }
 
@@ -177,7 +179,7 @@ class MainActivity : FlutterActivity() {
         ContextCompat.startForegroundService(this, serviceIntent)
     }
 
-    private fun MediaController.toMap(): Map<String, Any?> {
+    private fun MediaController.toMap(includeArtwork: Boolean = true): Map<String, Any?> {
         val metadata = this.metadata
         val state = this.playbackState
         val actions = state?.actions ?: 0L
@@ -190,7 +192,9 @@ class MainActivity : FlutterActivity() {
             "title" to (metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "Unknown title"),
             "artist" to (metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""),
             "album" to (metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""),
-            "artworkDataUrl" to extractArtworkDataUrl(metadata),
+            // Lightweight snapshots skip the PNG/base64 encoding
+            // entirely; metadata-only consumers never see the cover.
+            "artworkDataUrl" to if (includeArtwork) extractArtworkDataUrl(metadata) else null,
             "durationMs" to durationMs,
             "positionMs" to positionMs,
             "playbackState" to playbackStateLabel(state?.state),

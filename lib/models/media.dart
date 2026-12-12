@@ -41,12 +41,15 @@ class MediaSnapshot {
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeArtwork = true}) {
     return <String, dynamic>{
       'listenerEnabled': listenerEnabled,
       'timestampMs': timestamp.millisecondsSinceEpoch,
       'sessions': sessions
-          .map((MediaSessionInfo session) => session.toJson())
+          .map(
+            (MediaSessionInfo session) =>
+                session.toJson(includeArtwork: includeArtwork),
+          )
           .toList(growable: false),
     };
   }
@@ -190,14 +193,15 @@ class MediaSessionInfo {
     );
   }
 
-  Map<String, dynamic> toJson() {
+  Map<String, dynamic> toJson({bool includeArtwork = true}) {
     return <String, dynamic>{
       'packageName': packageName,
       'appName': appName,
       'title': title,
       'artist': artist,
       'album': album,
-      if (artworkDataUrl != null) 'artworkDataUrl': artworkDataUrl,
+      if (includeArtwork && artworkDataUrl != null)
+        'artworkDataUrl': artworkDataUrl,
       'durationMs': durationMs,
       'positionMs': positionMs,
       'playbackState': playbackState,

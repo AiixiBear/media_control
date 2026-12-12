@@ -165,8 +165,16 @@ class MediaControlServer {
       }
 
       if (normalizedPath == '/api/state' && request.method == 'GET') {
-        final snapshot = await api.getSnapshot();
-        _writeJson(request.response, snapshot.toJson());
+        // Lightweight variant for small displays (e.g. aiixi-clip):
+        // ?artwork=0 omits the base64 cover art, which is nearly the
+        // whole response. The platform side is told too, so the phone
+        // skips the PNG/base64 encoding work, not just the transfer.
+        final includeArtwork = _includeArtwork(request);
+        final snapshot = await api.getSnapshot(includeArtwork: includeArtwork);
+        _writeJson(
+          request.response,
+          snapshot.toJson(includeArtwork: includeArtwork),
+        );
         return;
       }
 
@@ -182,7 +190,8 @@ class MediaControlServer {
 
       if (normalizedPath == '/api/home-assistant/config' &&
           request.method == 'GET') {
-        final snapshot = await api.getSnapshot();
+        // Config metadata carries no session data; skip artwork work.
+        final snapshot = await api.getSnapshot(includeArtwork: false);
         _writeJson(
           request.response,
           snapshot.toHomeAssistantConfigJson(
@@ -278,6 +287,14 @@ class MediaControlServer {
     }
   }
 
+  /// Whether a request wants cover art. Default is yes (the historic
+  /// behaviour); `?artwork=0` (or false/no) selects the lightweight
+  /// metadata-only response.
+  bool _includeArtwork(HttpRequest request) {
+    final value = request.uri.queryParameters['artwork']?.toLowerCase();
+    return value != '0' && value != 'false' && value != 'no';
+  }
+
   String _normalizePath(String path) {
     if (_settings.normalizedPassword.isEmpty) {
       return path.isEmpty ? '/' : path;
@@ -330,7 +347,8 @@ class MediaControlServer {
         return;
       case 'media_play_pause':
       case 'toggle':
-        final snapshot = await api.getSnapshot();
+        // Only the active session's identity is needed here.
+        final snapshot = await api.getSnapshot(includeArtwork: false);
         final activeSession = snapshot.activeSession;
         final targetPackage = packageName ?? activeSession?.packageName;
         if (activeSession?.isPlaying == true) {

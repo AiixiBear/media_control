@@ -3,7 +3,10 @@ import 'package:flutter/services.dart';
 import '../models/media.dart';
 
 abstract class MediaControlApi {
-  Future<MediaSnapshot> getSnapshot();
+  /// Current media snapshot. With [includeArtwork] false the platform
+  /// side skips encoding cover art entirely (no PNG/base64 work), for
+  /// lightweight consumers that only need track metadata.
+  Future<MediaSnapshot> getSnapshot({bool includeArtwork = true});
   Future<void> play({String? packageName});
   Future<void> pause({String? packageName});
   Future<void> next({String? packageName});
@@ -21,9 +24,10 @@ class PlatformMediaControlApi implements MediaControlApi {
   static const MethodChannel _channel = MethodChannel('media_control/media');
 
   @override
-  Future<MediaSnapshot> getSnapshot() async {
+  Future<MediaSnapshot> getSnapshot({bool includeArtwork = true}) async {
     final dynamic result = await _channel.invokeMethod<dynamic>(
       'getMediaSnapshot',
+      <String, dynamic>{'includeArtwork': includeArtwork},
     );
     if (result is Map) {
       return MediaSnapshot.fromMap(result.cast<String, dynamic>());

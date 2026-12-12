@@ -4,7 +4,7 @@ import 'package:media_control/main.dart';
 
 class FakeMediaControlApi implements MediaControlApi {
   @override
-  Future<MediaSnapshot> getSnapshot() async {
+  Future<MediaSnapshot> getSnapshot({bool includeArtwork = true}) async {
     return MediaSnapshot(
       listenerEnabled: true,
       sessions: <MediaSessionInfo>[
